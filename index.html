@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>手势粒子圣诞树</title>
+<style>
+*{box-sizing:border-box}body{margin:0;overflow:hidden;background:radial-gradient(ellipse at 50% 45%,#102b26,#030711 72%);color:#eef3e8;font:15px system-ui,"Microsoft YaHei",sans-serif}#view{position:fixed;inset:0}canvas{display:block}header{position:fixed;top:22px;left:0;right:0;text-align:center;pointer-events:none;text-shadow:0 2px 14px #000}h1{margin:0;font-size:clamp(25px,4vw,42px);letter-spacing:.12em;color:#f4d78b}p{margin:8px;color:#c4d4c9}.panel{position:fixed;left:20px;bottom:20px;padding:14px 16px;background:#08131dcc;border:1px solid #ffffff20;border-radius:14px;backdrop-filter:blur(8px);max-width:340px}.status{color:#f2d78a}.small{font-size:12px;color:#a8b8b3}button{border:1px solid #e2c677;border-radius:20px;padding:8px 14px;color:#f6e4ad;background:#173127;cursor:pointer}button:hover{background:#24513d}.hint{margin-top:8px}.error{color:#ff9cae!important}video{position:fixed;right:18px;bottom:18px;width:150px;transform:scaleX(-1);opacity:.65;border-radius:12px;border:1px solid #ffffff35;display:none}#cursor{position:fixed;width:18px;height:18px;border:2px solid #ffe58a;border-radius:50%;pointer-events:none;display:none;box-shadow:0 0 15px #ffe58a}
+</style>
+</head><body><audio id="backgroundMusic" src="assets-music-first-snow.mp3" loop preload="auto" autoplay></audio><div id="view"></div><header><h1>手势粒子圣诞树</h1><p>张开手掌，粒子绽放；握拳，圣诞树归来</p></header><div class="panel"><div class="status" id="status">正在准备 3D 场景…</div><p class="small">✋ 张开手掌：粒子散开　✊ 握拳：圣诞树归来<br>↔ 手掌左右移动：旋转圣诞树<br>🖱 拖动旋转，点击散开（摄像头备用）</p><button id="start">开启摄像头</button></div><video id="video" autoplay playsinline></video><div id="cursor"></div>
+<!-- CDN 库：ES 模块直接从 CDN 加载，无需本地安装 -->
+<script type="module">
+window.addEventListener("error", e => { const el=document.querySelector("#status"); if(el) el.textContent="页面脚本错误："+(e.message||"未知错误"); });
+window.addEventListener("unhandledrejection", e => { const el=document.querySelector("#status"); if(el) el.textContent="初始化失败："+(e.reason?.message||e.reason||"依赖加载失败"); });
+const timeout=(promise,ms,label)=>Promise.race([promise,new Promise((_,reject)=>setTimeout(()=>reject(new Error(label+'加载超时，请检查网络或刷新重试')),ms))]);
+let THREE, Hands;
+try { THREE=await timeout(import('https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js'),15000,'Three.js'); } catch(err) { document.querySelector('#status').textContent=err.message+'；无法显示3D场景，请检查网络后刷新'; throw err; }
+// hands.js 是经典 UMD 脚本，不是 ES module；用 script 标签加载后从 window.Hands 取构造器。
+try {
+  await timeout(new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js';script.crossOrigin='anonymous';script.onload=resolve;script.onerror=()=>reject(new Error('jsDelivr 请求 hands.js 失败（网络/CORS）'));document.head.appendChild(script);}),20000,'MediaPipe Hands 脚本');
+  Hands=window.Hands;if(typeof Hands!=='function')throw new Error('hands.js 已返回，但 window.Hands 未导出');console.info('[MediaPipe] Hands 脚本加载成功');
+} catch(err) { window.mediapipeLoadError=err;console.error('[圣诞树] MediaPipe 加载失败',err);const el=document.querySelector('#status');if(el)el.textContent='MediaPipe加载失败：'+err.message+'；3D与鼠标交互仍可用'; }
+const host=document.querySelector('#view'),status=document.querySelector('#status'),video=document.querySelector('#video'),cursor=document.querySelector('#cursor');
+const backgroundMusic=document.querySelector('#backgroundMusic');
+// 尝试自动播放；若浏览器策略拦截，在用户首次交互后启动循环播放。
+backgroundMusic.play().catch(()=>document.addEventListener('pointerdown',()=>backgroundMusic.play().catch(()=>{}),{once:true}));
+status.textContent="3D 引擎已加载，正在创建粒子树…";
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x06131b);scene.fog=new THREE.FogExp2(0x07151c,.018);scene.add(new THREE.HemisphereLight(0x9bc7d1,0x10231a,1.65));const moonLight=new THREE.DirectionalLight(0xa8d5db,1.5);moonLight.position.set(-5,8,9);scene.add(moonLight);const hearthLight=new THREE.PointLight(0xffb84e,28,14);hearthLight.position.set(-6,-2,-5);scene.add(hearthLight);
+const camera=new THREE.PerspectiveCamera(48,innerWidth/innerHeight,.1,120);camera.position.set(0,1,16);
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);host.appendChild(renderer.domElement);
+// 创建树形目标点、金绿粒子，以及背景星尘
+const N=2600,positions=new Float32Array(N*3),targets=new Float32Array(N*3),colors=new Float32Array(N*3);const gold=new THREE.Color('#ffd36a'),green=new THREE.Color('#54d69a');
+// 粒子目标改为厚实锥形树冠中的松针分布，粒子仍由原交互循环控制。
+for(let i=0;i<N;i++){const t=Math.random(),angle=Math.random()*Math.PI*2,r=Math.sqrt(Math.random())*(3.35*(1-t)+.12);targets[i*3]=Math.cos(angle)*r;targets[i*3+1]=t*8-4;targets[i*3+2]=Math.sin(angle)*r;positions[i*3]=targets[i*3];positions[i*3+1]=targets[i*3+1];positions[i*3+2]=targets[i*3+2];const c=Math.random()<.14?gold:new THREE.Color().setHSL(.30+Math.random()*.08,.62,.20+Math.random()*.18);colors.set([c.r,c.g,c.b],i*3)}
+const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(positions,3));geo.setAttribute('color',new THREE.BufferAttribute(colors,3));const mat=new THREE.PointsMaterial({size:.065,vertexColors:true,transparent:true,opacity:.95,blending:THREE.AdditiveBlending,depthWrite:false});const tree=new THREE.Points(geo,mat);scene.add(tree);
+const starGeo=new THREE.BufferGeometry(),starPos=[];for(let i=0;i<900;i++)starPos.push((Math.random()-.5)*45,(Math.random()-.5)*28,-Math.random()*24-3);starGeo.setAttribute('position',new THREE.Float32BufferAttribute(starPos,3));scene.add(new THREE.Points(starGeo,new THREE.PointsMaterial({color:0xc7d9ff,size:.035,transparent:true,opacity:.7})));
+// 顶部星星与树干
+const topper=new THREE.Mesh(new THREE.OctahedronGeometry(.38),new THREE.MeshBasicMaterial({color:0xffd66c}));topper.position.y=4.35;scene.add(topper);const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.28,.4,1.2,8),new THREE.MeshBasicMaterial({color:0x79513a}));trunk.position.y=-4.45;scene.add(trunk);
+// 粉色星星光晕与树上漂浮礼物盒
+const halo=new THREE.Mesh(new THREE.SphereGeometry(.62,20,20),new THREE.MeshBasicMaterial({color:0xff6fb5,transparent:true,opacity:.2}));halo.position.copy(topper.position);scene.add(halo);
+const gifts=[];for(let i=0;i<9;i++){const g=new THREE.Group(),hue=i%2?0xff75b5:0xffd36a;g.add(new THREE.Mesh(new THREE.BoxGeometry(.28,.25,.25),new THREE.MeshBasicMaterial({color:hue})),new THREE.Mesh(new THREE.BoxGeometry(.06,.27,.27),new THREE.MeshBasicMaterial({color:0xfff0c2})));const t=(i+.5)/9,a=t*Math.PI*5,r=(1-t)*3.05;g.position.set(Math.cos(a)*r,t*7.4-3.7,Math.sin(a)*r);g.userData={y:g.position.y,phase:Math.random()*6.28};scene.add(g);gifts.push(g)}
+// 低成本层叠枝冠：共享几何并用 InstancedMesh 批量绘制松枝。
+const pineGeo=new THREE.ConeGeometry(.23,.78,6);pineGeo.translate(0,.12,0);
+const pineMats=[0x0a3828,0x105338,0x176541].map(color=>new THREE.MeshStandardMaterial({color,roughness:.92}));
+for(let tier=0;tier<8;tier++){
+  // 灯带半径由顶部 .45 逐渐扩展到底部 3.1；树枝层同步由窄到宽。
+  const t=tier/7,y=3.45-t*6.58,rad=.38+t*2.48,count=56;
+  const needles=new THREE.InstancedMesh(pineGeo,pineMats[tier%3],count),obj=new THREE.Object3D();
+  for(let i=0;i<count;i++){
+    const a=i/count*Math.PI*2+((tier%2)*.045),rr=rad*(.84+Math.random()*.12);
+    // 圆锥局部 +Y 对齐到径向外展并略向下的枝条方向，避免原来只绕自身竖轴打转。
+    const outward=new THREE.Vector3(Math.cos(a)*.78,-.38,Math.sin(a)*.78).normalize();
+    obj.position.set(Math.cos(a)*rr,y+(Math.random()-.5)*.16,Math.sin(a)*rr);
+    obj.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),outward);
+    obj.rotateY(Math.random()*Math.PI*2);
+    obj.scale.set(.78+Math.random()*.16,1.18+Math.random()*.16,.78+Math.random()*.16);
+    obj.updateMatrix();needles.setMatrixAt(i,obj.matrix);
+  }
+  tree.add(needles);
+}
+// 金色灯串：细线绕树盘旋，灯点共用一份实例网格。
+const wirePts=[];for(let i=0;i<=260;i++){const t=i/260,y=3.65-t*7.5,r=.45+t*2.65,a=t*Math.PI*15;wirePts.push(new THREE.Vector3(Math.cos(a)*r,y,Math.sin(a)*r))}tree.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(wirePts),new THREE.LineBasicMaterial({color:0xc69a45,transparent:true,opacity:.8})));
+const bulbGeo=new THREE.SphereGeometry(.075,7,6),bulbs=new THREE.InstancedMesh(bulbGeo,new THREE.MeshBasicMaterial({color:0xffd879}),75),bo=new THREE.Object3D();for(let i=0;i<75;i++){const t=i/75,y=3.65-t*7.5,r=.45+t*2.65,a=t*Math.PI*15;bo.position.set(Math.cos(a)*r,y,Math.sin(a)*r);bo.updateMatrix();bulbs.setMatrixAt(i,bo.matrix)}tree.add(bulbs);
+// 红金球、苹果和简洁剪影挂件，保持网格数量克制。
+const ornaments=[];for(let i=0;i<34;i++){const t=.10+Math.random()*.78,a=Math.random()*Math.PI*2,r=(.45+t*2.55)*.88,y=3.55-t*6.6;const color=[0xb51f2b,0xc99736,0x8e1522,0xe8b74e][i%4];const ball=new THREE.Mesh(new THREE.SphereGeometry(.13+Math.random()*.07,10,8),new THREE.MeshStandardMaterial({color,metalness:.55,roughness:.22,emissive:color,emissiveIntensity:.12}));ball.position.set(Math.cos(a)*r,y,Math.sin(a)*r);tree.add(ball);ornaments.push(ball)}
+// 小型立体挂件：铃铛、迷你礼盒、雪人和糖果杖，数量受控并均匀环布。
+const animatedOrnaments=[];for(let i=0;i<16;i++){const t=.16+(i%8)*.085,a=i*Math.PI*(3-Math.sqrt(5)),r=(.55+t*2.35)*.88,y=3.45-t*6.3,g=new THREE.Group();
+  if(i%4===0){const bell=new THREE.Mesh(new THREE.SphereGeometry(.16,10,8,0,Math.PI*2,0,Math.PI*.72),new THREE.MeshStandardMaterial({color:0xd7a83e,metalness:.65,roughness:.25}));bell.rotation.x=Math.PI;g.add(bell);const clapper=new THREE.Mesh(new THREE.SphereGeometry(.045,7,6),new THREE.MeshBasicMaterial({color:0xffdc74}));clapper.position.y=-.14;g.add(clapper);}
+  else if(i%4===1){const box=new THREE.Mesh(new THREE.BoxGeometry(.22,.2,.18),new THREE.MeshStandardMaterial({color:[0xc51e35,0xe4b449,0x398dc4,0xe47eb5][i%4],metalness:.25,roughness:.42}));const ribbon=new THREE.Mesh(new THREE.BoxGeometry(.045,.22,.19),new THREE.MeshStandardMaterial({color:0xffe5a0,metalness:.35}));g.add(box,ribbon);}
+  else if(i%4===2){const body=new THREE.Mesh(new THREE.SphereGeometry(.14,9,8),new THREE.MeshStandardMaterial({color:0xfff0d7,roughness:.8}));body.scale.y=1.35;const head=new THREE.Mesh(new THREE.SphereGeometry(.09,9,8),new THREE.MeshStandardMaterial({color:0xfff5e5}));head.position.y=.19;const nose=new THREE.Mesh(new THREE.ConeGeometry(.035,.12,6),new THREE.MeshStandardMaterial({color:0xe87436}));nose.rotation.x=Math.PI/2;nose.position.set(0,.2,.09);g.add(body,head,nose);}
+  else{const cane=new THREE.Group(),stem=new THREE.Mesh(new THREE.CylinderGeometry(.045,.045,.34,7),new THREE.MeshStandardMaterial({color:0xf4eee0,roughness:.35})),hook=new THREE.Mesh(new THREE.TorusGeometry(.095,.045,7,12,Math.PI),new THREE.MeshStandardMaterial({color:0xc72636,roughness:.3}));hook.position.y=.16;hook.rotation.z=Math.PI;stem.add(hook);cane.add(stem);g.add(cane);}
+  g.position.set(Math.cos(a)*r,y,Math.sin(a)*r);g.userData={baseY:y,phase:Math.random()*6.28,sway:Math.random()*.015};tree.add(g);animatedOrnaments.push(g);
+}
+// 树下 10 份不同尺寸礼物，丝带与蝴蝶结使用共享材质和低面数几何。
+const floorGifts=[];const giftColors=[0xb51f2b,0xc99a3c,0x14543b,0xf1e5ce,0xe7bd78];
+function makePresent(size,color){const g=new THREE.Group(),m=new THREE.MeshStandardMaterial({color,metalness:.18,roughness:.38}),r=new THREE.MeshStandardMaterial({color:0xf5d57e,metalness:.45,roughness:.3});const box=new THREE.Mesh(new THREE.BoxGeometry(size,size*.72,size*.72),m);box.position.y=size*.36;g.add(box);const band=new THREE.Mesh(new THREE.BoxGeometry(size*.13,size*.74,size*.74),r);band.position.y=size*.36;g.add(band);const bow1=new THREE.Mesh(new THREE.TorusGeometry(size*.13,size*.035,6,10,Math.PI*1.7),r),bow2=bow1.clone();bow1.position.set(-size*.08,size*.8,0);bow2.position.set(size*.08,size*.8,0);bow1.rotation.z=.5;bow2.rotation.z=2.6;g.add(bow1,bow2);return g;}
+for(let i=0;i<10;i++){const size=.48+(i%4)*.16,g=makePresent(size,giftColors[i%giftColors.length]),a=i/10*Math.PI*2,r=i<6?2.5:3.4;g.position.set(Math.cos(a)*r,-4.55,Math.sin(a)*r+.9);g.lookAt(camera.position);scene.add(g);floorGifts.push(g)}
+// 圆润卡通圣诞老人，位于树前略偏右，保留树干和灯带的视线。
+const santa=new THREE.Group(),redMat=new THREE.MeshStandardMaterial({color:0xb51f2b,roughness:.72}),whiteMat=new THREE.MeshStandardMaterial({color:0xfff0d8,roughness:.9}),skinMat=new THREE.MeshStandardMaterial({color:0xf2bd91,roughness:.8}),blackMat=new THREE.MeshStandardMaterial({color:0x17191d,roughness:.45}),goldMat=new THREE.MeshStandardMaterial({color:0xe8bd52,metalness:.58,roughness:.25});
+const santaBody=new THREE.Mesh(new THREE.SphereGeometry(.47,14,12),redMat);santaBody.scale.y=1.25;santaBody.position.y=-.55;santa.add(santaBody);const santaHead=new THREE.Mesh(new THREE.SphereGeometry(.32,14,12),skinMat);santaHead.position.y=.1;santa.add(santaHead);
+// 面部细节放在模型局部 +Z 正面，确保从摄像机方向能清楚看到。
+const eyeMat=new THREE.MeshStandardMaterial({color:0x241a18,roughness:.35}),eyeWhite=new THREE.MeshBasicMaterial({color:0xfff8e9});for(const ex of [-.105,.105]){const eye=new THREE.Mesh(new THREE.SphereGeometry(.035,8,8),eyeWhite);eye.position.set(ex,.17,.285);santa.add(eye);const pupil=new THREE.Mesh(new THREE.SphereGeometry(.019,8,8),eyeMat);pupil.position.set(ex,.17,.313);santa.add(pupil)}const nose=new THREE.Mesh(new THREE.SphereGeometry(.055,8,8),new THREE.MeshStandardMaterial({color:0xe88962,roughness:.5}));nose.position.set(0,.055,.32);santa.add(nose);
+const beard=new THREE.Mesh(new THREE.SphereGeometry(.27,12,10),whiteMat);beard.scale.set(1,.85,.72);beard.position.set(0,-.08,.2);santa.add(beard);const hat=new THREE.Mesh(new THREE.ConeGeometry(.27,.55,12),redMat);hat.position.y=.53;hat.rotation.z=-.18;santa.add(hat);const hatPom=new THREE.Mesh(new THREE.SphereGeometry(.09,8,8),whiteMat);hatPom.position.set(-.08,.83,0);santa.add(hatPom);const hatTrim=new THREE.Mesh(new THREE.TorusGeometry(.25,.07,8,16),whiteMat);hatTrim.position.y=.34;santa.add(hatTrim);const belt=new THREE.Mesh(new THREE.TorusGeometry(.39,.055,8,20),blackMat);belt.position.y=-.62;belt.rotation.x=Math.PI/2;santa.add(belt);const buckle=new THREE.Mesh(new THREE.BoxGeometry(.15,.13,.06),goldMat);buckle.position.set(0,-.62,.44);santa.add(buckle);for(const x of [-.25,.25]){const boot=new THREE.Mesh(new THREE.SphereGeometry(.18,9,8),blackMat);boot.scale.set(1,.65,1.3);boot.position.set(x,-1.05,.12);santa.add(boot)}santa.position.set(.95,-3.5,2.75);santa.lookAt(camera.position);scene.add(santa);
+// 三个低多边形毛绒玩偶：雪人、泰迪熊与麋鹿。
+const toyGroups=[];function addToy(kind,x,z){const g=new THREE.Group(),cream=new THREE.MeshStandardMaterial({color:kind==='snowman'?0xfff5e5:kind==='bear'?0x9b6843:0x9b5938,roughness:.85}),accent=new THREE.MeshStandardMaterial({color:kind==='bear'?0x7e2731:0xb51f2b,roughness:.7}),dark=new THREE.MeshStandardMaterial({color:0x292124,roughness:.5});const torso=new THREE.Mesh(new THREE.SphereGeometry(.31,11,10),cream);torso.scale.y=1.2;g.add(torso);const head=new THREE.Mesh(new THREE.SphereGeometry(.23,11,10),cream);head.position.y=.43;g.add(head);for(const ex of [-.09,.09]){const eye=new THREE.Mesh(new THREE.SphereGeometry(.025,6,6),dark);eye.position.set(ex,.47,.2);g.add(eye)}if(kind==='reindeer'){for(const ex of [-.14,.14]){const antler=new THREE.Mesh(new THREE.CylinderGeometry(.025,.035,.3,6),new THREE.MeshStandardMaterial({color:0x765338}));antler.position.set(ex,.72,0);g.add(antler)}}else{const scarf=new THREE.Mesh(new THREE.TorusGeometry(.2,.055,6,12),accent);scarf.position.y=.28;g.add(scarf)}const footMat=dark;for(const ex of [-.16,.16]){const foot=new THREE.Mesh(new THREE.SphereGeometry(.11,7,7),footMat);foot.position.set(ex,-.29,.04);g.add(foot)}g.position.set(x,-3.95,z);scene.add(g);toyGroups.push(g)}addToy('snowman',-2.0,2);addToy('bear',2.05,1.75);addToy('reindeer',-2.8,-.5);
+// 远景雪松与暖光小屋。
+for(let i=0;i<18;i++){const x=(i-9)*2.4,z=-7-Math.random()*6,h=2.3+Math.random()*2.7,treeShape=new THREE.Mesh(new THREE.ConeGeometry(h*.28,h,7),new THREE.MeshStandardMaterial({color:i%2?0x092b29:0x103b34,roughness:1}));treeShape.position.set(x,-2.7+h/2,z);scene.add(treeShape)}
+const cabin=new THREE.Group(),wall=new THREE.Mesh(new THREE.BoxGeometry(2.5,1.45,1.6),new THREE.MeshStandardMaterial({color:0x68432f,roughness:1})),roof=new THREE.Mesh(new THREE.ConeGeometry(1.95,.95,4),new THREE.MeshStandardMaterial({color:0x382328,roughness:.9}));wall.position.y=-3.1;roof.position.y=-1.85;roof.rotation.y=Math.PI/4;cabin.add(wall,roof);cabin.position.set(-6,-.1,-8);scene.add(cabin);const windowGlow=new THREE.Mesh(new THREE.PlaneGeometry(.45,.52),new THREE.MeshBasicMaterial({color:0xffc65c}));windowGlow.position.set(-6,-3.05,-7.18);scene.add(windowGlow);
+// 连续飘落的雪使用单一 Points 缓冲区。
+const snowCount=520,snowPos=new Float32Array(snowCount*3),snowVel=new Float32Array(snowCount);for(let i=0;i<snowCount;i++){snowPos[i*3]=(Math.random()-.5)*25;snowPos[i*3+1]=Math.random()*18-7;snowPos[i*3+2]=(Math.random()-.5)*18-3;snowVel[i]=.012+Math.random()*.026}const snowGeo=new THREE.BufferGeometry();snowGeo.setAttribute('position',new THREE.BufferAttribute(snowPos,3));const snow=new THREE.Points(snowGeo,new THREE.PointsMaterial({color:0xe5f3ef,size:.055,transparent:true,opacity:.82,depthWrite:false}));scene.add(snow);
+let spread=false,handX=0,handY=0,handTargetX=0,handTargetY=0,hasHand=false,handSpread=0,handDepth=0,handRot=0,handTargetRot=0,treeScale=1,targetScale=1,openFrames=0,fistFrames=0,celebrateUntil=0,lastPinchAt=0;
+function animate(){requestAnimationFrame(animate);const a=geo.attributes.position.array;for(let i=0;i<N;i++){const k=i*3;let tx=targets[k],ty=targets[k+1],tz=targets[k+2];const amount=Math.max(spread?.9:0,handSpread,handDepth);if(amount>0){const len=Math.hypot(tx,ty,tz)||1;const radius=3.4+amount*4.2;tx=tx/len*radius;ty=ty/len*radius;tz=tz/len*radius}a[k]+=(tx-a[k])*.045;a[k+1]+=(ty-a[k+1])*.045;a[k+2]+=(tz-a[k+2])*.045}geo.attributes.position.needsUpdate=true;const flakes=snowGeo.attributes.position.array,party=Date.now()<celebrateUntil;for(let i=0;i<snowCount;i++){const k=i*3;flakes[k+1]+=party?.10:-snowVel[i];flakes[k]+=Math.sin(Date.now()*.0005+i)*.002;if(flakes[k+1]<-7){flakes[k+1]=11;flakes[k]=(Math.random()-.5)*25}else if(flakes[k+1]>11)flakes[k+1]=-7}snowGeo.attributes.position.needsUpdate=true;handX+=(handTargetX-handX)*.12;handY+=(handTargetY-handY)*.12;handRot+=(handTargetRot-handRot)*.12;tree.rotation.y+=.002+(handRot-tree.rotation.y)*.012;tree.position.x+=(handX-tree.position.x)*.012;tree.position.y+=(handY-tree.position.y)*.012;treeScale+=(targetScale-treeScale)*.035;tree.scale.setScalar(treeScale);topper.rotation.y+=.018;halo.material.opacity=.12+Math.sin(Date.now()*.004)*.08;bulbs.material.opacity=Date.now()<celebrateUntil?1:.72+.25*Math.sin(Date.now()*.006);bulbs.material.transparent=true;gifts.forEach(g=>{g.position.y=g.userData.y+Math.sin(Date.now()*.001+g.userData.phase)*.13+(Date.now()<celebrateUntil?Math.abs(Math.sin(Date.now()*.012+g.userData.phase))*.16:0);g.rotation.y+=.006});animatedOrnaments.forEach(o=>{o.position.y=o.userData.baseY+Math.sin(Date.now()*.0014+o.userData.phase)*.035;o.rotation.z=Math.sin(Date.now()*.001+o.userData.phase)*o.userData.sway});floorGifts.forEach((g,i)=>{g.position.y=-4.55+Math.sin(Date.now()*.001+i)*.025});toyGroups.forEach((g,i)=>{g.position.y=-3.95+Math.sin(Date.now()*.0012+i*2)*.045});santa.rotation.z=Math.sin(Date.now()*.001)*.025;santa.position.y=-3.5+Math.sin(Date.now()*.0013)*.025;topper.material.color.setHSL(.12+Math.sin(Date.now()*.003)*.04,.9,.65);renderer.render(scene,camera)}animate();
+// 每帧依据当前相机的世界坐标朝向，支持礼物轻微浮动且不改变其摆放角度到侧面。
+function faceFrontObjects(){requestAnimationFrame(faceFrontObjects);santa.lookAt(camera.position);gifts.forEach(g=>g.lookAt(camera.position));floorGifts.forEach(g=>g.lookAt(camera.position));}faceFrontObjects();
+let dragging=false,lastX=0;renderer.domElement.addEventListener('pointerdown',e=>{dragging=true;lastX=e.clientX;renderer.domElement.setPointerCapture(e.pointerId)});renderer.domElement.addEventListener('pointermove',e=>{if(dragging){tree.rotation.y+=(e.clientX-lastX)*.008;lastX=e.clientX}});renderer.domElement.addEventListener('pointerup',()=>dragging=false);renderer.domElement.addEventListener('click',e=>{if(e.target===renderer.domElement){spread=!spread;status.textContent=spread?'🖱 点击：粒子散开':'🖱 点击：粒子收拢'}});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+// 鼠标滚轮作为树体尺寸备用控制，限制缩放范围并与手势缓动目标共用。
+renderer.domElement.addEventListener('wheel',e=>{e.preventDefault();targetScale=THREE.MathUtils.clamp(targetScale+(e.deltaY<0?.06:-.06),.78,1.32)},{passive:false});
+// MediaPipe 21 点手骨架：指尖高于指根表示伸直；拇指以横向距离判断
+let hands=null;if(Hands){hands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`});hands.setOptions({maxNumHands:2,modelComplexity:0,minDetectionConfidence:.6,minTrackingConfidence:.55});}else{status.textContent='3D就绪，手势组件加载失败；可用鼠标';}
+if(hands) hands.onResults(res=>{
+  const sets=res.multiHandLandmarks||[],labels=res.multiHandedness||[];
+  if(!sets.length){hasHand=false;spread=false;handSpread=0;handDepth=0;handTargetX=0;handTargetY=0;handTargetRot=0;targetScale=1;openFrames=0;fistFrames=0;status.textContent='未检测到手掌';cursor.style.display='none';console.debug('[手势调试] 本帧未检测到手掌');return;}
+  const landmarks=sets[0];
+  if(landmarks.length!==21){console.warn('[手势调试] 关键点数量异常',landmarks.length);return;}
+  hasHand=true;const p=landmarks;
+  // 以掌根到指尖/指节的距离判断伸指，较单纯比较 y 坐标更适合倾斜手掌。
+  const tips=[8,12,16,20],bases=[6,10,14,18],wrist=p[0];
+  const extended=tips.filter((id,i)=>Math.hypot(p[id].x-wrist.x,p[id].y-wrist.y)>Math.hypot(p[bases[i]].x-wrist.x,p[bases[i]].y-wrist.y)*1.12).length;
+  const thumbOpen=Math.hypot(p[4].x-p[2].x,p[4].y-p[2].y)>.12;
+  const fist=extended===0,openPalm=extended>=3&&thumbOpen;
+  // 三帧确认后才切换张掌/握拳，消除单帧误检；中心小范围作为防抖死区。
+  openFrames=openPalm?Math.min(openFrames+1,8):0;fistFrames=fist?Math.min(fistFrames+1,8):0;
+  if(openFrames>=3){spread=true;handSpread=1;}else if(fistFrames>=3){spread=false;handSpread=0;}
+  const centerX=p[9].x,centerY=p[9].y,dead=(v,d)=>Math.abs(v)<d?0:Math.sign(v)*(Math.abs(v)-d)/(1-d);
+  handTargetX=-dead(centerX-.5,.035)*2.8;handTargetY=-dead(centerY-.5,.045)*1.8;
+  handTargetRot=dead(centerX-.5,.045)*.72;
+  // 手掌宽度近似估算远近：靠近镜头时掌宽更大，增加额外扩散量。
+  const palmWidth=Math.hypot(p[5].x-p[17].x,p[5].y-p[17].y);handDepth=Math.max(0,Math.min(.65,(palmWidth-.22)*2.4));
+  const pinch=Math.hypot(p[4].x-p[8].x,p[4].y-p[8].y)<.055;
+  if(pinch&&Date.now()-lastPinchAt>1400){lastPinchAt=Date.now();celebrateUntil=Date.now()+1100;console.info('[手势] 捏合彩蛋：灯光闪烁');}
+  const fingerCount=q=>[8,12,16,20].filter((id,j)=>Math.hypot(q[id].x-q[0].x,q[id].y-q[0].y)>Math.hypot(q[[6,10,14,18][j]].x-q[0].x,q[[6,10,14,18][j]].y-q[0].y)*1.12).length;
+  const bothFists=sets.length===2&&sets.every(q=>fingerCount(q)===0);
+  if(bothFists&&Date.now()-lastPinchAt>1800){lastPinchAt=Date.now();celebrateUntil=Date.now()+1600;console.info('[手势] 双拳庆祝触发');}
+  const indexOnly=extended===1&&p[8].y<p[6].y&&p[12].y>=p[10].y&&p[16].y>=p[14].y&&p[20].y>=p[18].y;
+  cursor.style.display='block';cursor.style.left=(p[8].x*innerWidth)+'px';cursor.style.top=(p[8].y*innerHeight)+'px';
+  const handName=labels[0]?.label==='Left'?'左手':'右手';
+  if(sets.length>=2){const a=sets[0][9],b=sets[1][9],distance=Math.hypot(a.x-b.x,a.y-b.y),bothOpen=sets.every(q=>fingerCount(q)>=3);if(bothFists){spread=false;handSpread=0;handDepth=0;targetScale=1;celebrateUntil=Math.max(celebrateUntil,Date.now()+500);status.textContent=`双手握拳｜节日灯光庆祝｜关键点:${sets.map(x=>x.length).join('+')}`;}else if(bothOpen&&distance>.43){handSpread=1;spread=true;targetScale=Math.min(1.22,1+(distance-.43)*.62);}else if(distance<.34){targetScale=Math.max(.82,1-(.34-distance)*.62);handSpread=Math.max(0,handSpread-.1);}else targetScale+=(1-targetScale)*.08;const bothUp=sets.every(q=>q[9].y<.30);if(bothUp){celebrateUntil=Math.max(celebrateUntil,Date.now()+900);status.textContent=`双手同时上举｜庆祝雪花上扬｜关键点:${sets.map(x=>x.length).join('+')}`;}else if(!bothFists)status.textContent=`已检测到双手｜当前动作：${bothOpen&&distance>.43?'双手张开绽放':distance<.34?'双手靠近聚集':'双手缩放'}｜关键点:${sets.map(x=>x.length).join('+')}`;}
+  else {targetScale=1;status.textContent=`已检测到${handName}｜当前动作：${pinch?'捏合彩蛋':indexOnly?'食指精准控制':openPalm?'张开手掌':fist?'握拳':centerY<.38?'向上移动':centerY>.62?'向下移动':centerX<.42?'向左旋转':centerX>.58?'向右旋转':'移动中'}｜关键点:${p.length}`;}
+  status.classList.remove('error');
+  console.debug('[手势调试] 本帧检测结果',{hands:sets.length,labels:labels.map(x=>x.label),keypoints:sets.map(x=>x.length),extended,fist,openPalm,spread,treeScaleTarget:targetScale});
+});
+
+const startButton=document.querySelector('#start');
+startButton.addEventListener('click',async()=>{
+  console.info('[手势调试] 摄像头启动按钮已点击');status.classList.remove('error');status.textContent='正在请求摄像头权限…';
+  try{
+    if(!hands)throw new Error('MediaPipe Hands 未加载：'+(window.mediapipeLoadError?.message||'请检查 CDN 网络后刷新页面'));
+    if(!navigator.mediaDevices?.getUserMedia)throw new Error('浏览器不支持摄像头 API，请使用 localhost 或 HTTPS');
+    const stream=await timeout(navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false}),12000,'摄像头请求');
+    video.srcObject=stream;video.style.display='block';await video.play();
+    status.textContent='摄像头已开启，正在初始化手势模型…';console.info('[手势调试] 摄像头已开，视频轨道',stream.getVideoTracks().map(t=>t.readyState));
+    hands.setOptions({maxNumHands:2,modelComplexity:0,minDetectionConfidence:.55,minTrackingConfidence:.5});
+    await timeout(hands.initialize(),20000,'手势模型');
+    status.textContent='MediaPipe:已加载｜摄像头:运行中｜未检测到手掌｜关键点:0';let active=true,frameCount=0;
+    const sendFrame=async()=>{
+      if(!active)return;
+      if(video.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA){
+        try{await hands.send({image:video});frameCount++;if(frameCount%30===0)console.debug('[手势调试] 视频帧已送入 MediaPipe',frameCount,video.videoWidth+'x'+video.videoHeight);}
+        catch(err){console.error('[手势调试] 视频帧发送失败',err);status.textContent='手势识别处理失败：'+(err.message||err);status.classList.add('error');}
+      }
+      if(active)requestAnimationFrame(sendFrame);
+    };
+    sendFrame();startButton.textContent='摄像头已开启';console.info('[手势调试] 连续识别帧循环已启动');
+  }catch(e){status.textContent='手势启动失败：'+(e.message||String(e));status.classList.add('error');console.error('[手势调试] 启动失败',e);}
+});
+</script></body></html>
+
+
+
